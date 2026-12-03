@@ -10,22 +10,43 @@
 //
 // Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
 //   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts
+//
+// Revision: the picture is now validated against the gate's limits BEFORE
+// anything is written, and a run that would hand the gate a refused or
+// truncated file fails loudly (exit 1) instead of silently writing it:
+// a bad image must never reach /output. The copy is also verified
+// byte-for-byte in size after it lands, and the output directory is
+// created when it does not exist yet.
 
-import { copyFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, statSync } from 'node:fs';
 import { closeSync, fstatSync, openSync, readSync } from 'node:fs';
 import { join } from 'node:path';
 
 const src = new URL('./entry.png', import.meta.url);
 const outDir = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
-copyFileSync(src, join(outDir, 'entry.png'));
-console.log('wrote', join(outDir, 'entry.png'));
 
 // The gate's limits (RULES.txt): at most 1 MiB, at most 1024x1024 pixels.
-// This program copies either way; it names on stderr each limit entry.png
-// is past, so a local run shows it before you submit.
-for (const line of pictureRefusals(src, { max_bytes: 1048576, max_width: 1024, max_height: 1024 })) {
-  console.error(line);
+// Validate first: a picture past any limit is refused here, before any
+// file is written, so /output never holds an entry the gate rejects.
+const refusals = pictureRefusals(src, { max_bytes: 1048576, max_width: 1024, max_height: 1024 });
+if (refusals.length > 0) {
+  for (const line of refusals) console.error(line);
+  process.exit(1);
 }
+
+mkdirSync(outDir, { recursive: true });
+const dest = join(outDir, 'entry.png');
+copyFileSync(src, dest);
+
+// Verify the copy landed whole: its size must equal the source's, so a
+// truncated or partial write is caught here instead of reaching the gate.
+const copiedBytes = statSync(dest).size;
+const sourceBytes = statSync(src).size;
+if (copiedBytes !== sourceBytes) {
+  console.error(`main.ts: copied ${copiedBytes} bytes of ${sourceBytes} — refusing to leave a partial entry.png`);
+  process.exit(1);
+}
+console.log('wrote', dest);
 
 /**
  * Each gate limit the picture at `file` is past, one line each, under a
@@ -49,7 +70,7 @@ function pictureRefusals(file: URL, limits: { max_bytes: number; max_width: numb
   const size = pictureSize(head);
   const found: string[] = [];
   if (bytes > limits.max_bytes) found.push(`picture cap: ${name} is ${n(bytes)} bytes (max ${n(limits.max_bytes)})`);
-  if (size === null) found.push(`picture: ${name} is neither a PNG nor a JPEG whose size can be read (by its first bytes, whatever its name says})`);
+  if (size === null) found.push(`picture: ${name} is neither a PNG nor a JPEG whose size can be read (by its first bytes, whatever its name says)`);
   else if (size.width > limits.max_width || size.height > limits.max_height) found.push(`picture cap: ${name} is ${size.width}x${size.height} pixels (max ${limits.max_width}x${limits.max_height})`);
   else if (size.width < 1 || size.height < 1) found.push(`picture cap: ${name} is ${size.width}x${size.height} pixels (min 1x1)`);
   if (found.length === 0) return [];
